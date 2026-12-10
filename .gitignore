@@ -10,4 +10,4 @@ output-FT_JSONDatnik/
 output-FT_JSONDatnik-update/
 output-FT_JSONDatnik-update3/
 test/
-
+__pycache__/
