@@ -39,6 +39,12 @@ P/S-specific VisionMD quality checks cannot be recreated in this batch tool.
 
 ## DBCS features (first 10 taps)
 
+Install once (tested with Python 3.10):
+
+```
+pip install -r requirements.txt
+```
+
 The finger-tapping features used for the Digital Bradykinesia Composite Score (DBCS) are
 computed with the settings below. The features are not the values saved by VisionMD in the
 JSON file (VisionMD saves its own decay features on a different scale). They are recomputed
