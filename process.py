@@ -565,49 +565,6 @@ def get_outputUpdated(distance, velocity = None, peaks = None, fs=60, desiredPea
     # else:
     #     feats["SlopeCycleDuration"] = np.nan
 
-    amplitudeDecay = 1.0
-    velocityDecay = 1.0
-    timeDecay = 1.0
-
-    # Check if there are enough peaks to compute decay parameters
-    if len(cycles) >= 3:
-        n = len(cycles) // 3 # Split the peaks into 3 parts
-        if n == 0:
-            n = 1  # Ensure at least one peak is selected
-
-        earlyCycles = cycles.iloc[:n]
-        lateCycles = cycles.iloc[-n:]
-
-        # Ensure earlyPeaks and latePeaks are not empty
-        if earlyCycles is not None and lateCycles is not None and len(earlyCycles) > 0 and len(lateCycles) > 0:
-     
-            # Amplitude Decay
-            earlyAmplitude = _robust_mean(earlyCycles["amplitude"])
-            lateAmplitude = _robust_mean(lateCycles["amplitude"])
-            if np.mean(lateAmplitude) != 0:
-                amplitudeDecay = earlyAmplitude / lateAmplitude
-            else:
-                amplitudeDecay = np.nan
-
-            # Velocity Decay
-            earlySpeed = _robust_mean(earlyCycles["speed"])
-            lateSpeed = _robust_mean(lateCycles["speed"])
-            if np.mean(lateSpeed) != 0:
-                velocityDecay = earlySpeed / lateSpeed
-            else:
-                velocityDecay = np.nan
-
-            #time decay 
-            earlyCycleDuration = _robust_mean(earlyCycles["totalDuration"])
-            lateCycleDuration = _robust_mean(lateCycles["totalDuration"])
-            if np.mean(lateCycleDuration) != 0:
-                timeDecay = earlyCycleDuration / lateCycleDuration
-            else:
-                timeDecay = np.nan
-
-    feats["AmplitudeDecay"] = abs(1-amplitudeDecay)   
-    feats["SpeedDecay"] = abs(1-velocityDecay) 
-    feats["CycleDurationDecay"] = abs(1-timeDecay)   
 
 
     #idx = cycles["t_p"].dropna().values.astype(float) 
@@ -629,9 +586,9 @@ def get_outputUpdated(distance, velocity = None, peaks = None, fs=60, desiredPea
     else:
         feats["SpeedDecay"] = np.nan
 
+    values = cycles['totalDuration'].dropna().values.astype(float)
+    idx = np.arange(len(values), dtype=float)  # Use the index of the cycles as x-values
     if len(idx) >= 5:
-        values = cycles['totalDuration'].dropna().values.astype(float)
-        idx = np.arange(len(values), dtype=float)  # Use the index of the cycles as x-values
         ts = _theil_sen_slope(idx, values)
         feats["CycleDurationDecay"] = -ts / _robust_median(cycles["totalDuration"])  
     else:
@@ -933,6 +890,16 @@ def get_fileName(file, outputFolder, scalingMethod):
     newFileName = f"{baseName}_{scalingMethodStr}.csv"
     return os.path.join(outputFolder, newFileName)
 
+def str2bool(v):
+    """Read True/False from the command line ('False' is otherwise read as True)."""
+    if isinstance(v, bool):
+        return v
+    if v.lower() in ("true", "t", "yes", "y", "1"):
+        return True
+    if v.lower() in ("false", "f", "no", "n", "0"):
+        return False
+    raise argparse.ArgumentTypeError("expected True or False, got %r" % v)
+
 def main():
     # call this funtion as 
     # python process.py --inputFolder GoodQualityJSONFiles --outputFolder output --scalingMethod THUMBSIZE
@@ -941,10 +908,10 @@ def main():
     parser.add_argument("--inputFolder", type=str, required=True, help="Path to the input folder containing JSON files.")
     parser.add_argument("--outputFolder", type=str, required=True, help="Path to the output folder for results.")
     parser.add_argument("--scalingMethod", type=str, required=False, default='NOSCALING', choices=['THUMBSIZE', 'INDEXSIZE', 'PALMSIZE', 'NOSCALING'], help="Scaling method to use.")
-    parser.add_argument("--estimatePeaks", type=bool, required=False, default=False, choices=[True,False], help="Estimate peaks if not provided in the JSON file.")
+    parser.add_argument("--estimatePeaks", type=str2bool, required=False, default=False, help="Estimate peaks if not provided in the JSON file.")
     parser.add_argument("--desiredPeaks", type=str, required=False, default="all",  help="Number of peaks to use during estimation")
-    parser.add_argument("--plotResults", type=bool, required=False, default=True, choices=[True,False],  help="Plot resulting signal")
-    parser.add_argument("--saveSignals", type=bool, required=False, default=False, choices=[True,False],  help="Save the processed signal in a csv data file")
+    parser.add_argument("--plotResults", type=str2bool, required=False, default=True,  help="Plot resulting signal")
+    parser.add_argument("--saveSignals", type=str2bool, required=False, default=False,  help="Save the processed signal in a csv data file")
     parser.add_argument("--featuresEstimator", type=str, required=False, default="default", choices=["default", "new"], help="Feature estimator to use")
     parser.add_argument("--task", type=str, required=False, default="FT", choices=["FT", "HM"], help="Task to process")
     args = parser.parse_args()
