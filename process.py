@@ -1,6 +1,5 @@
 import os
 import json
-from turtle import speed
 import numpy as np
 import math
 import scipy.interpolate as interpolate
@@ -12,6 +11,75 @@ import matplotlib.pyplot as plt
 import pandas as pd
 from finderPeaksSignal import peakFinder
 import argparse
+
+
+QUALITY_VERSION = "visionmd-quality-v1"
+
+
+def assess_signal_quality(signal_values):
+    """Run VisionMD's task-agnostic technical signal-quality screen.
+
+    This ports VisionMD's signal checks. Archived JSON exports do not contain
+    the live P/S pipeline diagnostics, so P/S-specific checks are unavailable.
+    """
+    signal_values = np.asarray(signal_values, dtype=float).reshape(-1)
+    metrics = {"sample_count": int(signal_values.size)}
+    reasons = []
+    if signal_values.size < 3:
+        return {"version": QUALITY_VERSION, "status": "failed", "label": "Failed",
+                "reasons": ["No usable angle signal"], "metrics": metrics}
+
+    finite = np.isfinite(signal_values)
+    invalid_fraction = float(1.0 - finite.mean())
+    metrics["invalid_fraction"] = invalid_fraction
+    if invalid_fraction > 0.10:
+        reasons.append("More than 10% of signal samples are invalid")
+    valid = signal_values[finite]
+    if valid.size < 3:
+        return {"version": QUALITY_VERSION, "status": "failed", "label": "Failed",
+                "reasons": reasons or ["Too few valid samples"], "metrics": metrics}
+
+    robust_range = float(np.percentile(valid, 95) - np.percentile(valid, 5))
+    metrics["robust_range"] = robust_range
+    if not math.isfinite(robust_range) or robust_range <= 1e-8:
+        return {"version": QUALITY_VERSION, "status": "failed", "label": "Failed",
+                "reasons": reasons + ["Signal is flat"], "metrics": metrics}
+
+    contiguous = np.interp(np.arange(signal_values.size), np.flatnonzero(finite), valid)
+    steps = np.abs(np.diff(contiguous))
+    median_step = float(np.median(steps)) if steps.size else 0.0
+    p99_step = float(np.percentile(steps, 99)) if steps.size else 0.0
+    jump_ratio = p99_step / max(median_step, 1e-6)
+    metrics.update(median_step=median_step, p99_step=p99_step, jump_ratio=jump_ratio)
+    if invalid_fraction > 0:
+        reasons.append("Signal contains interpolated invalid samples")
+    if p99_step > 0.35 * robust_range and jump_ratio > 15:
+        reasons.append("Signal contains an unusually isolated jump")
+
+    status = "review" if reasons else "good"
+    return {"version": QUALITY_VERSION, "status": status,
+            "label": "Needs review" if status == "review" else "Good",
+            "reasons": reasons, "metrics": metrics,
+            "disclaimer": "Automated technical quality screen; not a clinical validity assessment."}
+
+
+def add_quality_fields(features, distance):
+    """Add flat, CSV-friendly VisionMD quality fields to a feature dictionary."""
+    quality = assess_signal_quality(distance)
+    metrics = quality["metrics"]
+    features.update({
+        "quality_check": quality["label"],
+        "quality_status": quality["status"],
+        "quality_reasons": "; ".join(quality["reasons"]),
+        "quality_version": quality["version"],
+        "quality_sample_count": metrics.get("sample_count"),
+        "quality_invalid_fraction": metrics.get("invalid_fraction", np.nan),
+        "quality_robust_range": metrics.get("robust_range", np.nan),
+        "quality_median_step": metrics.get("median_step", np.nan),
+        "quality_p99_step": metrics.get("p99_step", np.nan),
+        "quality_jump_ratio": metrics.get("jump_ratio", np.nan),
+    })
+    return quality
 
 # Define landmarks
 WRIST = 0
@@ -497,49 +565,6 @@ def get_outputUpdated(distance, velocity = None, peaks = None, fs=60, desiredPea
     # else:
     #     feats["SlopeCycleDuration"] = np.nan
 
-    amplitudeDecay = 1.0
-    velocityDecay = 1.0
-    timeDecay = 1.0
-
-    # Check if there are enough peaks to compute decay parameters
-    if len(cycles) >= 3:
-        n = len(cycles) // 3 # Split the peaks into 3 parts
-        if n == 0:
-            n = 1  # Ensure at least one peak is selected
-
-        earlyCycles = cycles.iloc[:n]
-        lateCycles = cycles.iloc[-n:]
-
-        # Ensure earlyPeaks and latePeaks are not empty
-        if earlyCycles is not None and lateCycles is not None and len(earlyCycles) > 0 and len(lateCycles) > 0:
-     
-            # Amplitude Decay
-            earlyAmplitude = _robust_mean(earlyCycles["amplitude"])
-            lateAmplitude = _robust_mean(lateCycles["amplitude"])
-            if np.mean(lateAmplitude) != 0:
-                amplitudeDecay = earlyAmplitude / lateAmplitude
-            else:
-                amplitudeDecay = np.nan
-
-            # Velocity Decay
-            earlySpeed = _robust_mean(earlyCycles["speed"])
-            lateSpeed = _robust_mean(lateCycles["speed"])
-            if np.mean(lateSpeed) != 0:
-                velocityDecay = earlySpeed / lateSpeed
-            else:
-                velocityDecay = np.nan
-
-            #time decay 
-            earlyCycleDuration = _robust_mean(earlyCycles["totalDuration"])
-            lateCycleDuration = _robust_mean(lateCycles["totalDuration"])
-            if np.mean(lateCycleDuration) != 0:
-                timeDecay = earlyCycleDuration / lateCycleDuration
-            else:
-                timeDecay = np.nan
-
-    feats["AmplitudeDecay"] = abs(1-amplitudeDecay)   
-    feats["SpeedDecay"] = abs(1-velocityDecay) 
-    feats["CycleDurationDecay"] = abs(1-timeDecay)   
 
 
     #idx = cycles["t_p"].dropna().values.astype(float) 
@@ -561,9 +586,9 @@ def get_outputUpdated(distance, velocity = None, peaks = None, fs=60, desiredPea
     else:
         feats["SpeedDecay"] = np.nan
 
+    values = cycles['totalDuration'].dropna().values.astype(float)
+    idx = np.arange(len(values), dtype=float)  # Use the index of the cycles as x-values
     if len(idx) >= 5:
-        values = cycles['totalDuration'].dropna().values.astype(float)
-        idx = np.arange(len(values), dtype=float)  # Use the index of the cycles as x-values
         ts = _theil_sen_slope(idx, values)
         feats["CycleDurationDecay"] = -ts / _robust_median(cycles["totalDuration"])  
     else:
@@ -582,6 +607,7 @@ def get_outputUpdated(distance, velocity = None, peaks = None, fs=60, desiredPea
     else:
         feats["NumberPauses"] = 0
 
+    add_quality_fields(feats, distance)
     return feats, distance, velocity, peaks
 
 def get_output(distance, velocity = None, peaks = None, fs=60, desiredPeaks = 'all'):
@@ -854,6 +880,7 @@ def get_output(distance, velocity = None, peaks = None, fs=60, desiredPeaks = 'a
         "NumberofPauses": numPauses,
         "numberofHesitations": hesitations,
     }
+    add_quality_fields(jsonFinal, distance)
     return jsonFinal, distance, velocity, peaks
 
 def get_fileName(file, outputFolder, scalingMethod):
@@ -863,6 +890,16 @@ def get_fileName(file, outputFolder, scalingMethod):
     newFileName = f"{baseName}_{scalingMethodStr}.csv"
     return os.path.join(outputFolder, newFileName)
 
+def str2bool(v):
+    """Read True/False from the command line ('False' is otherwise read as True)."""
+    if isinstance(v, bool):
+        return v
+    if v.lower() in ("true", "t", "yes", "y", "1"):
+        return True
+    if v.lower() in ("false", "f", "no", "n", "0"):
+        return False
+    raise argparse.ArgumentTypeError("expected True or False, got %r" % v)
+
 def main():
     # call this funtion as 
     # python process.py --inputFolder GoodQualityJSONFiles --outputFolder output --scalingMethod THUMBSIZE
@@ -871,10 +908,10 @@ def main():
     parser.add_argument("--inputFolder", type=str, required=True, help="Path to the input folder containing JSON files.")
     parser.add_argument("--outputFolder", type=str, required=True, help="Path to the output folder for results.")
     parser.add_argument("--scalingMethod", type=str, required=False, default='NOSCALING', choices=['THUMBSIZE', 'INDEXSIZE', 'PALMSIZE', 'NOSCALING'], help="Scaling method to use.")
-    parser.add_argument("--estimatePeaks", type=bool, required=False, default=False, choices=[True,False], help="Estimate peaks if not provided in the JSON file.")
+    parser.add_argument("--estimatePeaks", type=str2bool, required=False, default=False, help="Estimate peaks if not provided in the JSON file.")
     parser.add_argument("--desiredPeaks", type=str, required=False, default="all",  help="Number of peaks to use during estimation")
-    parser.add_argument("--plotResults", type=bool, required=False, default=True, choices=[True,False],  help="Plot resulting signal")
-    parser.add_argument("--saveSignals", type=bool, required=False, default=False, choices=[True,False],  help="Save the processed signal in a csv data file")
+    parser.add_argument("--plotResults", type=str2bool, required=False, default=True,  help="Plot resulting signal")
+    parser.add_argument("--saveSignals", type=str2bool, required=False, default=False,  help="Save the processed signal in a csv data file")
     parser.add_argument("--featuresEstimator", type=str, required=False, default="default", choices=["default", "new"], help="Feature estimator to use")
     parser.add_argument("--task", type=str, required=False, default="FT", choices=["FT", "HM"], help="Task to process")
     args = parser.parse_args()
@@ -1002,9 +1039,18 @@ def main():
                                 plt.plot(time_vector[peak['openingValleyIndex']], distance[peak['openingValleyIndex']], 'go')
                                 plt.plot(time_vector[peak['closingValleyIndex']], distance[peak['closingValleyIndex']], 'ro')
                                 plt.plot(time_vector[peak['peakIndex']], distance[peak['peakIndex']], 'ko')
+                            quality_label = outParameters.get('quality_check', 'Not assessed')
+                            quality_reasons = outParameters.get('quality_reasons', '')
+                            quality_status = outParameters.get('quality_status', '')
+                            title = f'Distance Signal — Quality: {quality_label}'
+                            if quality_reasons:
+                                title += f'\n{quality_reasons}'
                             plt.xlabel('Time (s)')
                             plt.ylabel('Distance')
-                            plt.title('Distance Signal')
+                            plt.title(title)
+                            plt.gca().set_facecolor({
+                                'good': '#eaf6ea', 'review': '#fff6db', 'failed': '#fde8e8'
+                            }.get(quality_status, 'white'))
                             plt.grid(True)
                             plt.savefig(cvsFilename.replace('.csv', '.png'))
                             plt.close()
