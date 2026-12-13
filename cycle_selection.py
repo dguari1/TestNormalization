@@ -549,7 +549,7 @@ def select_complete_cycles(candidates, distance, velocity):
 
 
 def finalize_cycle_valleys(peaks, distance):
-    """Refine independent valleys and remove internal selection metadata."""
+    """Refine valleys, reject exceptional edge cycles, and remove metadata."""
     protected = {
         peak["peakIndex"]
         for peak in peaks
@@ -558,6 +558,103 @@ def finalize_cycle_valleys(peaks, distance):
     refined = refine_independent_valleys(
         peaks, distance, [], merged_peak_indices=protected
     )
+    refined = remove_edge_cycle_outliers(refined, distance)
     for peak in refined:
         peak.pop("_protectOuterValleys", None)
     return refined
+
+
+def remove_edge_cycle_outliers(peaks, distance, audit=None):
+    """Remove an exceptional first or last cycle from an established bout.
+
+    Patients may make a test movement before the instructed bout or one slow
+    movement after being asked to stop. Only edge cycles are eligible, and at
+    least three interior cycles establish the recording-specific reference.
+    A single modest difference is insufficient: amplitude outliers need a
+    second geometric abnormality, while duration/gap outliers must be extreme.
+    """
+    result = copy.deepcopy(peaks)
+    if len(result) < 5:
+        return result
+    audit = audit if audit is not None else []
+    interior = result[1:-1]
+    epsilon = np.finfo(float).eps
+
+    def features(peak):
+        center = int(peak["peakIndex"])
+        opening = int(peak["openingValleyIndex"])
+        closing = int(peak["closingValleyIndex"])
+        left = max(0.0, float(distance[center] - distance[opening]))
+        right = max(0.0, float(distance[center] - distance[closing]))
+        opening_span = center - opening
+        closing_span = closing - center
+        return {
+            "amplitude": min(left, right),
+            "duration": closing - opening,
+            "height_balance": min(left, right) / max(left, right, epsilon),
+            "duration_balance": min(opening_span, closing_span)
+            / max(opening_span, closing_span, 1),
+        }
+
+    reference = [features(peak) for peak in interior]
+    typical_amplitude = max(
+        float(np.median([item["amplitude"] for item in reference])), epsilon
+    )
+    typical_duration = max(
+        float(np.median([item["duration"] for item in reference])), 1.0
+    )
+    peak_indices = np.asarray([int(peak["peakIndex"]) for peak in result])
+    spacings = np.diff(peak_indices)
+    interior_spacings = spacings[1:-1] if len(spacings) > 2 else spacings
+    typical_spacing = max(float(np.median(interior_spacings)), 1.0)
+
+    rejected = set()
+    for index, side in ((0, "leading"), (len(result) - 1, "trailing")):
+        item = features(result[index])
+        amplitude_ratio = item["amplitude"] / typical_amplitude
+        duration_ratio = item["duration"] / typical_duration
+        gap = spacings[0] if index == 0 else spacings[-1]
+        gap_ratio = float(gap) / typical_spacing
+
+        corroborated_amplitude_outlier = (
+            (amplitude_ratio < 0.40 or amplitude_ratio > 2.00)
+            and (
+                duration_ratio < 0.55
+                or duration_ratio > 1.80
+                or gap_ratio < 0.65
+                or gap_ratio > 1.70
+                or item["duration_balance"] < 0.35
+            )
+        )
+        extreme_duration_outlier = duration_ratio > 2.40 and (
+            gap_ratio > 1.35
+            or item["duration_balance"] < 0.30
+            or amplitude_ratio < 0.85
+        )
+        isolated_edge_cycle = gap_ratio > 2.40 and duration_ratio > 1.60
+        # This check intentionally runs after independent valley refinement.
+        # A first/last candidate can look acceptable before refinement and then
+        # end with one valley sitting on a high shoulder while the opposite
+        # valley reaches the bout baseline. Such a one-sided edge cycle is an
+        # incomplete test/stop movement, even when its timing and smaller
+        # excursion otherwise resemble the established bout.
+        vertically_asymmetric_edge = item["height_balance"] < 0.70
+        if not (
+            corroborated_amplitude_outlier
+            or extreme_duration_outlier
+            or isolated_edge_cycle
+            or vertically_asymmetric_edge
+        ):
+            continue
+        rejected.add(index)
+        audit.append({
+            "action": "remove_edge_cycle_outlier",
+            "side": side,
+            "peak_index": int(result[index]["peakIndex"]),
+            "amplitude_ratio": float(amplitude_ratio),
+            "duration_ratio": float(duration_ratio),
+            "spacing_ratio": float(gap_ratio),
+            "height_balance": float(item["height_balance"]),
+            "duration_balance": float(item["duration_balance"]),
+        })
+    return [peak for index, peak in enumerate(result) if index not in rejected]

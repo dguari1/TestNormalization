@@ -43,3 +43,67 @@ def test_closing_refinement_skips_a_shallow_shoulder():
     )
 
     assert peaks[0]["closingValleyIndex"] == 6
+
+def test_stable_edge_cycles_are_preserved():
+    from cycle_selection import remove_edge_cycle_outliers
+
+    distance = np.asarray([0.0, 10.0, 0.0, 10.0, 0.0, 10.0,
+                           0.0, 10.0, 0.0, 10.0, 0.0])
+    peaks = [_cycle(i - 1, i, i + 1) for i in (1, 3, 5, 7, 9)]
+
+    assert [p["peakIndex"] for p in remove_edge_cycle_outliers(peaks, distance)] == [1, 3, 5, 7, 9]
+
+
+def test_slow_isolated_trailing_test_movement_is_removed():
+    from cycle_selection import remove_edge_cycle_outliers
+
+    distance = np.zeros(15)
+    distance[[1, 3, 5, 7, 11]] = 10.0
+    peaks = [_cycle(i - 1, i, i + 1) for i in (1, 3, 5, 7)]
+    peaks.append(_cycle(8, 11, 14))
+    audit = []
+
+    result = remove_edge_cycle_outliers(peaks, distance, audit)
+
+    assert [p["peakIndex"] for p in result] == [1, 3, 5, 7]
+    assert audit[0]["action"] == "remove_edge_cycle_outlier"
+    assert audit[0]["side"] == "trailing"
+
+
+def test_edge_filter_does_not_remove_an_interior_outlier():
+    from cycle_selection import remove_edge_cycle_outliers
+
+    distance = np.asarray([0.0, 10.0, 0.0, 10.0, 0.0, 30.0,
+                           0.0, 10.0, 0.0, 10.0, 0.0])
+    peaks = [_cycle(i - 1, i, i + 1) for i in (1, 3, 5, 7, 9)]
+
+    assert [p["peakIndex"] for p in remove_edge_cycle_outliers(peaks, distance)] == [1, 3, 5, 7, 9]
+
+
+def test_vertically_asymmetric_trailing_edge_is_removed_after_refinement():
+    from cycle_selection import remove_edge_cycle_outliers
+
+    distance = np.asarray([
+        0.0, 10.0, 0.0, 10.0, 0.0, 10.0,
+        0.0, 10.0, 0.0, 10.0, 4.0,
+    ])
+    peaks = [_cycle(i - 1, i, i + 1) for i in (1, 3, 5, 7)]
+    peaks.append(_cycle(8, 9, 10))
+
+    result = remove_edge_cycle_outliers(peaks, distance)
+
+    assert [p["peakIndex"] for p in result] == [1, 3, 5, 7]
+
+
+def test_vertically_asymmetric_leading_edge_is_removed_after_refinement():
+    from cycle_selection import remove_edge_cycle_outliers
+
+    distance = np.asarray([
+        4.0, 10.0, 0.0, 10.0, 0.0, 10.0,
+        0.0, 10.0, 0.0, 10.0, 0.0,
+    ])
+    peaks = [_cycle(i - 1, i, i + 1) for i in (1, 3, 5, 7, 9)]
+
+    result = remove_edge_cycle_outliers(peaks, distance)
+
+    assert [p["peakIndex"] for p in result] == [3, 5, 7, 9]
